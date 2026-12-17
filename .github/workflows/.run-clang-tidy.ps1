@@ -11,7 +11,10 @@ if($isLinux) {
 $clangCommand = $extraArgs + @("-p",  "$env:BUILD_DIR")
 
 Write-Host "Running run-clang-tidy ${clangCommand}"
-run-clang-tidy @clangCommand | clang-tidy-sarif  | Tee-Object -Path "${env:GITHUB_WORKSPACE}/clang-tidy.sarif" | sarif-fmt
+$tidyLog = Join-Path ([IO.Path]::GetTempPath()) "clang-tidy.log"
+run-clang-tidy @clangCommand | Tee-Object -Path $tidyLog
+$tidyExitCode = $LASTEXITCODE
+Get-Content -Path $tidyLog | clang-tidy-sarif | Tee-Object -Path "${env:GITHUB_WORKSPACE}/clang-tidy.sarif" | sarif-fmt
 
 $sarifFile = "${env:GITHUB_WORKSPACE}/clang-tidy.sarif"
 $workspacePrefix = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/'
@@ -27,3 +30,8 @@ foreach ($run in $sarif.runs) {
     }
 }
 $sarif | ConvertTo-Json -Depth 100 | Set-Content -Path $sarifFile
+
+if ($tidyExitCode -ne 0) {
+    Write-Error "run-clang-tidy failed with exit code ${tidyExitCode}"
+    exit $tidyExitCode
+}
