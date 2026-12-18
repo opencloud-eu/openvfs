@@ -55,14 +55,26 @@ bool SharedMap::set(int key, const HydJob &value)
 
         auto it = _data.find(key);
         if (it != _data.end()) {
-            it->second._state = value._state; // keep refs and path
+            it->second = value; // copy entire obj
             found = true;
+            _cv.notify_all();
         }
     }
-    if (found) {
-        _cv.notify_all();
-    }
     return found;
+}
+
+bool SharedMap::setState(int key, const HydJobState &state)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    auto it = _data.find(key);
+    if (it == _data.end()) {
+        return false;
+    }
+    it->second._state = state;
+    _cv.notify_all();
+
+    return true;
 }
 
 /*
@@ -85,6 +97,18 @@ int SharedMap::joinOrCreate(const std::string &path, int newId, bool &created)
     _data[newId] = HydJob{._state = HydJobState::Running, ._refs = 1, ._path = path};
     created = true;
     return newId;
+}
+
+void SharedMap::renamePath(const std::string &from, const std::string &to)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (auto &[id, job] : _data) {
+        if (job._path == from) {
+            job._path = to;
+        } else if (job._path.starts_with(from + "/")) {
+            job._path = to + job._path.substr(from.size());
+        }
+    }
 }
 
 /*

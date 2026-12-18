@@ -297,13 +297,12 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
                 cout << "ERROR from socket API for Id" << id << endl;
             }
 
-            const HydJob hj{._state = res};
-            bool ok = _sharedMap.set(id, hj);
+            bool ok = _sharedMap.setState(id, res);
             if (!ok) {
                 // the id could not be set. That means, the job was not inserted.
-                cout << "Job not found:" << id << endl;
+                std::cerr << "Job not found:" << id << endl;
             } else {
-                cout << "Setting Job ID " << id << " to result " << hj.stateStr() << endl;
+                cout << "Setting Job ID " << id << " to result " << (res == HydJobState::Failed ? "failed" : "success") << endl;
             }
         }
     } else if (msgType == "VERSION") {
@@ -474,7 +473,7 @@ void SocketThread::Process()
                 // Otherwise the caller waits out its full timeout for a
                 // request that never left the machine.
                 if (msgData->id > 0) {
-                    _sharedMap.set(msgData->id, HydJob{._state = HydJobState::Failed});
+                    _sharedMap.setState(msgData->id, HydJobState::Failed);
                 }
             }
             break;

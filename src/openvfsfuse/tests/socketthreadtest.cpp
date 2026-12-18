@@ -99,9 +99,10 @@ int main()
     const auto post = [&](int id) {
         auto data = std::make_shared<MsgData>();
         data->msg = "V2/HYDRATE_FILE";
-        data->file = "/tmp/some/file";
+        data->file = "/tmp/some/file" + std::to_string(id);
         data->id = id;
-        jobs.insert(id, HydJob{._state = HydJobState::Running});
+        bool created = false;
+        jobs.joinOrCreate(data->file, id, created);
         socketThread.PostMsg(data);
     };
 
@@ -151,6 +152,30 @@ int main()
     late.join();
     check(lateResult == HydJobResult::Succeeded, "a late reply is picked up");
     check(latency < 10s, "a late reply is not delayed by a growing backoff");
+
+    // Concurrent openers of one file share a job.
+    bool created = false;
+    check(jobs.joinOrCreate("./a", 201, created) == 201 && created, "the first opener creates the job");
+    check(jobs.joinOrCreate("./a", 202, created) == 201 && !created, "a second opener of the same file joins the job");
+
+    // A rename moves the job with the file, and a directory rename moves the jobs below it.
+    jobs.renamePath("./a", "./b");
+    check(jobs.joinOrCreate("./b", 205, created) == 201 && !created, "a renamed file still joins its job");
+    check(jobs.joinOrCreate("./a", 206, created) == 206 && created, "the old path no longer joins the job");
+    jobs.renamePath("./b", "./dir/b");
+    jobs.renamePath("./dir", "./moved");
+    check(jobs.joinOrCreate("./moved/b", 207, created) == 201 && !created, "a job follows a renamed parent directory");
+
+    // The job is kept until the last waiter has released it, and a settled job is not joined.
+    HydJob job;
+    jobs.set(201, HydJob{._state = HydJobState::Success, ._path = "./moved/b"});
+    check(jobs.joinOrCreate("./moved/b", 208, created) == 208 && created, "a settled job is not joined by new openers");
+    for (int i = 0; i < 3; ++i) { // the creator and three joiners above hold four references
+        jobs.release(201);
+    }
+    check(jobs.get(201, job), "the job survives while a waiter holds it");
+    jobs.release(201);
+    check(!jobs.get(201, job), "the job is erased after the last release");
 
     // A caller must never be left waiting for a message that was never queued.
     socketThread.ExitThread();

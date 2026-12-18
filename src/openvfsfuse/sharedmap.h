@@ -90,8 +90,13 @@ public:
      */
     int joinOrCreate(const std::string &path, int newId, bool &created);
 
+    /// Follow a rename of @p from to @p to (a file or a directory) in the paths of the running jobs.
+    void renamePath(const std::string &from, const std::string &to);
+
     /// Drop one reference; the job is erased once the last waiter is gone.
     void release(int key);
+
+    bool setState(int key, const HydJobState &state);
 
     /**
      * Block until the job identified by @p key leaves the Running state, or
