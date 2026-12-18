@@ -418,6 +418,7 @@ static int openVFSfuse_rename(const char *orig_from, const char *orig_to, unsign
     if (res == -1) {
         return -errno;
     }
+    _jobs.renamePath(from, to);
     return 0;
 }
 
@@ -604,6 +605,8 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
 
             switch (result) {
             case HydJobResult::Succeeded:
+                // The client's reply is authoritative. The placeholder is replaced by the
+                // client, so neither its inode nor its xattrs are reliable at this point.
                 openvfsfuse_log(path, "open", 0, "Successfully finished job %d", jobId);
                 break;
             case HydJobResult::Failed:
