@@ -42,6 +42,8 @@ class HydJob
 {
 public:
     HydJobState _state;
+    int _refs = 0; ///< number of openers waiting on this job
+    std::string _path; ///< file the job hydrates, used to coalesce concurrent openers
 
     std::string stateStr() const
     {
@@ -78,6 +80,18 @@ public:
     bool get(int key, HydJob &outValue);
     bool remove(int id);
     bool set(int key, const HydJob &value);
+
+    /**
+     * Attach the caller to the running hydration job for @p path, or register
+     * @p newId as the job for it. Concurrent openers of one file thereby share a
+     * single request. Returns the id to wait on; @p created tells whether it is
+     * @p newId, ie. whether the caller has to send the request.
+     * Every successful call must be paired with release().
+     */
+    int joinOrCreate(const std::string &path, int newId, bool &created);
+
+    /// Drop one reference; the job is erased once the last waiter is gone.
+    void release(int key);
 
     /**
      * Block until the job identified by @p key leaves the Running state, or

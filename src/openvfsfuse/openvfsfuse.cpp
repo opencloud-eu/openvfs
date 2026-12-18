@@ -562,9 +562,9 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
         openvfsfuse_log(path, "open", res, "Desktop client tries to access, bypassing!");
     } else {
         const auto attribs = OpenVFS::PlaceHolderAttributes::fromAttributes(path);
-        if (attribs && attribs->state == OpenVFS::Constants::States::DeHydrated) {
-            // the file is virtual. It will be hydrated if the calling instance
-            // is not on the ignore list
+        if (attribs && attribs->state != OpenVFS::Constants::States::Hydrated) {
+            // The file is virtual or being hydrated. Readers must not see it
+            // before hydration is complete, so they wait for it.
 
             // ignore list of apps that must not cause a hydration
             if (VFSFuseContext::instance().blockedToOpen(opener)) {
@@ -572,48 +572,48 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
                 return -EPERM;
             }
 
-            // Create message to send to worker thread 1
-            std::shared_ptr<MsgData> msgData(new MsgData());
-            msgData->msg = "V2/HYDRATE_FILE";
-            msgData->file = VFSFuseContext::instance().getExternalPath(attribs->absolutePath);
-            msgData->fileId = attribs->fileId;
-            msgData->requester = getcallername(fuse_get_context());
-            msgData->id = ++_transfer_id; // attention: _transfer_id is global and can change!
+            // Concurrent openers of the same file share one hydration job. A
+            // job is registered *before* the request is handed over: PostMsg()
+            // only queues, so the answer may arrive before this thread runs
+            // again, and a waiter must never miss a job it just posted.
+            bool created{false};
+            const int jobId = _jobs.joinOrCreate(path, ++_transfer_id, created);
 
-            openvfsfuse_log(path, "open", 0, "Requesting hydration %s: %d", path.c_str(), msgData->id);
+            if (created) {
+                std::shared_ptr<MsgData> msgData(new MsgData());
+                msgData->msg = "V2/HYDRATE_FILE";
+                msgData->file = VFSFuseContext::instance().getExternalPath(attribs->absolutePath);
+                msgData->fileId = attribs->fileId;
+                msgData->requester = opener;
+                msgData->id = jobId;
 
-            // Register the job *before* handing the request over. PostMsg() only
-            // queues, so the socket thread may well have sent the request and
-            // received the answer before this thread runs again. A waiter must
-            // never be able to observe the absence of a job it just posted.
-            _jobs.insert(msgData->id, HydJob{._state = HydJobState::Running});
+                openvfsfuse_log(path, "open", 0, "Requesting hydration %s: %d", path.c_str(), jobId);
 
-            // push hydration request to the thread that handles the communication to the client
-            if (!_socketThread.PostMsg(msgData)) {
-                _jobs.remove(msgData->id);
-                openvfsfuse_log(path, "open", 0, "Could not queue hydration request %d, shutting down", msgData->id);
-                return -EIO;
+                if (!_socketThread.PostMsg(msgData)) {
+                    _jobs.release(jobId);
+                    openvfsfuse_log(path, "open", 0, "Could not queue hydration request %d, shutting down", jobId);
+                    return -EIO;
+                }
+            } else {
+                openvfsfuse_log(path, "open", 0, "Joining running hydration job %d", jobId);
             }
 
-            // The socketThread now talks to the client, which downloads the file
-            // for us. Block here until the client answers or the timeout expires.
-            const auto result = _jobs.waitForJob(msgData->id, VFSFuseContext::instance().hydrationTimeout());
-
-            // remove the job regardless of the result
-            _jobs.remove(msgData->id);
+            // Block until the client answers or the timeout expires.
+            const auto result = _jobs.waitForJob(jobId, VFSFuseContext::instance().hydrationTimeout());
+            _jobs.release(jobId);
 
             switch (result) {
             case HydJobResult::Succeeded:
-                openvfsfuse_log(path, "open", 0, "Successfully finished job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "Successfully finished job %d", jobId);
                 break;
             case HydJobResult::Failed:
-                openvfsfuse_log(path, "open", 0, "Failed job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "Failed job %d", jobId);
                 return -EIO;
             case HydJobResult::TimedOut:
-                openvfsfuse_log(path, "open", 0, "TIMEOUT - no answer from client for job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "TIMEOUT - no answer from client for job %d", jobId);
                 return -ETIMEDOUT;
             case HydJobResult::Lost:
-                openvfsfuse_log(path, "open", 0, "Job queue does not have job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "Job queue does not have job %d", jobId);
                 return -EIO;
             }
         }

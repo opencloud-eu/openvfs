@@ -55,7 +55,7 @@ bool SharedMap::set(int key, const HydJob &value)
 
         auto it = _data.find(key);
         if (it != _data.end()) {
-            it->second = value;
+            it->second._state = value._state; // keep refs and path
             found = true;
         }
     }
@@ -63,6 +63,48 @@ bool SharedMap::set(int key, const HydJob &value)
         _cv.notify_all();
     }
     return found;
+}
+
+/*
+ * Jobs are keyed by transfer id, so the job for a file is found by scanning for
+ * its path. Only a few jobs are in flight at a time, which keeps the scan cheap.
+ * Lookup and insertion happen under one lock, so two concurrent openers can never
+ * both create a job for the same file.
+ */
+int SharedMap::joinOrCreate(const std::string &path, int newId, bool &created)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (auto &[id, job] : _data) {
+        // a settled job may linger until its waiters left; it must not be reused
+        if (job._path == path && job._state == HydJobState::Running) {
+            ++job._refs;
+            created = false;
+            return id;
+        }
+    }
+    _data[newId] = HydJob{._state = HydJobState::Running, ._refs = 1, ._path = path};
+    created = true;
+    return newId;
+}
+
+/*
+ * Each opener holds one reference while it waits. The job is kept until the last
+ * one is gone, so that late waiters still see the result instead of a lost job.
+ */
+void SharedMap::release(int key)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _data.find(key);
+        if (it == _data.end()) {
+            return;
+        }
+        if (--it->second._refs > 0) {
+            return;
+        }
+        _data.erase(it);
+    }
+    _cv.notify_all();
 }
 
 HydJobResult SharedMap::waitForJob(int key, std::chrono::milliseconds timeout)
