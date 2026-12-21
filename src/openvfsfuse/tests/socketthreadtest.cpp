@@ -168,7 +168,7 @@ int main()
 
     // The job is kept until the last waiter has released it, and a settled job is not joined.
     HydJob job;
-    jobs.set(201, HydJob{._state = HydJobState::Success, ._path = "./moved/b"});
+    jobs.setState(201, HydJobState::Success);
     check(jobs.joinOrCreate("./moved/b", 208, created) == 208 && created, "a settled job is not joined by new openers");
     for (int i = 0; i < 3; ++i) { // the creator and three joiners above hold four references
         jobs.release(201);

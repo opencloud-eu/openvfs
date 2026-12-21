@@ -47,22 +47,6 @@ bool SharedMap::get(int key, HydJob &outValue)
     return false;
 }
 
-bool SharedMap::set(int key, const HydJob &value)
-{
-    bool found{false};
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        auto it = _data.find(key);
-        if (it != _data.end()) {
-            it->second = value; // copy entire obj
-            found = true;
-            _cv.notify_all();
-        }
-    }
-    return found;
-}
-
 bool SharedMap::setState(int key, const HydJobState &state)
 {
     std::lock_guard<std::mutex> lock(_mutex);

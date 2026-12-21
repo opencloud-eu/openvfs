@@ -79,7 +79,6 @@ public:
 
     bool get(int key, HydJob &outValue);
     bool remove(int id);
-    bool set(int key, const HydJob &value);
 
     /**
      * Attach the caller to the running hydration job for @p path, or register
