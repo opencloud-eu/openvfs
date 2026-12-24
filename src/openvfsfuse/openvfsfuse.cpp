@@ -408,11 +408,17 @@ static int openVFSfuse_symlink(const char *from, const char *orig_to)
 
 static int openVFSfuse_rename(const char *orig_from, const char *orig_to, unsigned int flags)
 {
-    (void)flags;
-    int res;
     const auto from = getInternalPath(orig_from);
     const auto to = getInternalPath(orig_to);
-    res = rename(from.c_str(), to.c_str());
+#ifdef __APPLE__
+    if (flags != 0) {
+        return -EINVAL;
+    }
+    const int res = rename(from.c_str(), to.c_str());
+#else
+    // the flags must not be dropped, a plain rename() in place of RENAME_EXCHANGE deletes the target
+    const int res = renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), flags);
+#endif
     openvfsfuse_log(from, "rename", res, "rename %s to %s", from.c_str(), to.c_str());
 
     if (res == -1) {
