@@ -109,6 +109,10 @@ public:
      */
     HydJobResult waitForJob(int key, std::chrono::milliseconds timeout);
 
+    /// Let all current and future waits fail at once, so that nothing waits for
+    /// the client during shutdown.
+    void cancelAll();
+
     void printAll();
     void setDesktopClientPid(long pid);
     long desktopClientPid();
@@ -118,6 +122,7 @@ private:
     std::mutex _mutex;
     std::condition_variable _cv;
     long _pid;
+    bool _cancelled = false;
 };
 
 

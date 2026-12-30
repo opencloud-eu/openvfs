@@ -121,9 +121,12 @@ HydJobResult SharedMap::waitForJob(int key, std::chrono::milliseconds timeout)
 
     const bool settled = _cv.wait_for(lock, timeout, [this, key] {
         const auto it = _data.find(key);
-        return it == _data.end() || it->second._state != HydJobState::Running;
+        return _cancelled || it == _data.end() || it->second._state != HydJobState::Running;
     });
 
+    if (_cancelled) {
+        return HydJobResult::Failed;
+    }
     if (!settled) {
         return HydJobResult::TimedOut;
     }
@@ -140,6 +143,15 @@ HydJobResult SharedMap::waitForJob(int key, std::chrono::milliseconds timeout)
     default:
         return HydJobResult::Failed;
     }
+}
+
+void SharedMap::cancelAll()
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _cancelled = true;
+    }
+    _cv.notify_all();
 }
 
 bool SharedMap::remove(int id)

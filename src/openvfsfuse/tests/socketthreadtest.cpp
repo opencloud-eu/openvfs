@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -138,14 +139,24 @@ int main()
     check(!jobs.get(201, job), "the job is erased after the last release");
 
     // The answer to a dehydration request tells a refusal from an error.
+    const auto startJob = [&](int id) { jobs.insert(id, HydJob{._state = HydJobState::Running, ._refs = 1, ._path = {}}); };
     const auto dehydrationAnswer = [&](int id, const std::string &argumentsBody) {
-        jobs.insert(id, HydJob{._state = HydJobState::Running, ._refs = 1, ._path = {}});
+        startJob(id);
         writeAll(client, dehydrateResult(id, argumentsBody));
         return jobs.waitForJob(id, 10s);
     };
     check(dehydrationAnswer(301, "\"status\":\"OK\"") == HydJobResult::Succeeded, "the client permits to dehydrate a file");
     check(dehydrationAnswer(302, "\"status\":\"REFUSED\"") == HydJobResult::Refused, "the client refuses to dehydrate a file");
     check(dehydrationAnswer(303, "\"error\":\"command not found\"") == HydJobResult::Failed, "the client does not support dehydration requests");
+
+    // Nobody waits for the client any more once everything is cancelled.
+    startJob(401);
+    startJob(402);
+    auto cancelled = std::async(std::launch::async, [&] { return jobs.waitForJob(401, 60s); });
+    check(cancelled.wait_for(200ms) == std::future_status::timeout, "a job waits for the client");
+    jobs.cancelAll();
+    check(cancelled.wait_for(10s) == std::future_status::ready && cancelled.get() == HydJobResult::Failed, "cancelling ends a running wait");
+    check(jobs.waitForJob(402, 60s) == HydJobResult::Failed, "a wait that starts after cancelling fails at once");
 
     // A caller must never be left waiting for a message that was never queued.
     socketThread.ExitThread();
