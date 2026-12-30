@@ -123,6 +123,31 @@ The file must be fully hydrated, with attributes updated, before the reply is se
 | error reply or send failure | `EIO` |
 | no reply within `hydrationTimeoutSeconds` | `ETIMEDOUT` |
 
+### `V2/DEHYDRATE_FILE`
+
+Asks the client for permission to dehydrate a file:
+
+```
+V2/DEHYDRATE_FILE:{"id":"<n>","arguments":{"file":"<abs path>","fileId":"<id>","requester":"openvfs"}}
+```
+
+Reply once the decision is made:
+
+```
+V2/DEHYDRATE_FILE_RESULT:{"id":"<n>","arguments":{"status":"OK"}}
+```
+
+* `arguments.status`: `OK` permits the dehydration, anything else refuses it for this file.
+* `arguments.error`: the client cannot answer such requests at the moment, for example because it is offline. openVFS stops asking for now.
+
+Only the client knows whether the content is safe on the server. Reply `OK` only if the file has no local changes, is not being transferred and can be downloaded again. No reply within 30 seconds counts as an error, and a later reply is ignored.
+
+openVFS dehydrates the file itself: it sets the placeholder attributes to `DeHydrated` with the size of the content, truncates the file and keeps its modification time. It leaves the file alone if it was opened, modified or pinned while the client decided. The client must not change the file or its attributes in response to this message.
+
+### `V2/DEHYDRATE_FILE_COMPLETION`
+
+Sent after a permitted file was dehydrated, with the same arguments as `V2/DEHYDRATE_FILE`. Update the state of the file in the database of the client. No reply is expected.
+
 ## Restricting File Open
 
 Thumbnailers and indexers open files and would download everything, defeating the purpose of openVFS. In `open()`, openVFS checks the caller against `ignoreApps` (see above) and returns `EPERM` for a dehydrated file.
