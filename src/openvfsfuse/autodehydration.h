@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+
+#pragma once
+
+#include <ctime>
+#include <filesystem>
+#include <utility>
+#include <vector>
+
+class Dehydrator;
+
+/**
+ * Frees up disk space by dehydrating the files nobody opened for a while.
+ */
+class AutoDehydration
+{
+public:
+    struct Settings
+    {
+        int cadenceDays = 0; ///< days between two runs, 0 to run only while disk space is low
+        int dehydrationThresholdDays = 30; ///< days a file has to stay unopened, 0 to never dehydrate
+        int lowDiskSpacePercent = 10; ///< disk space is low while less than this is available
+    };
+
+    AutoDehydration(const Settings &settings, const std::filesystem::path &root, Dehydrator &dehydrator);
+
+    /**
+     * Dehydrate the unused files if a run is due.
+     *
+     * With a cadence, all unused files are dehydrated. Without one, only as many
+     * as it takes until disk space is no longer low, starting with the file that
+     * was not opened for the longest time.
+     */
+    void runIfDue();
+
+private:
+    [[nodiscard]] bool isDiskSpaceLow() const;
+    [[nodiscard]] bool isCadenceOver() const;
+    void storeLastRun() const;
+    /// The eligible files with the time they were last opened, oldest first.
+    [[nodiscard]] std::vector<std::pair<std::time_t, std::filesystem::path>> unusedFiles() const;
+
+    Settings _settings;
+    std::filesystem::path _root;
+    Dehydrator &_dehydrator;
+};

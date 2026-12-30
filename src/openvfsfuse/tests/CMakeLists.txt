@@ -35,3 +35,16 @@ add_executable(dehydratortest
 target_include_directories(dehydratortest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(dehydratortest PRIVATE openvfs nlohmann_json::nlohmann_json Threads::Threads)
 add_test(NAME dehydratortest COMMAND dehydratortest)
+
+add_executable(autodehydrationtest
+        autodehydrationtest.cpp
+        ../autodehydration.cpp
+        ../dehydrator.cpp
+        ../openfiles.cpp
+        ../socketthread.cpp
+        ../sharedmap.cpp
+        ../strtools.cpp
+)
+target_include_directories(autodehydrationtest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(autodehydrationtest PRIVATE openvfs nlohmann_json::nlohmann_json Threads::Threads)
+add_test(NAME autodehydrationtest COMMAND autodehydrationtest)

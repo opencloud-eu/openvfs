@@ -27,6 +27,10 @@ namespace Constants {
          */
         constexpr std::string_view RealSize = "user.openvfs.realsize";
         constexpr std::string_view Registration = "user.openvfs.registration";
+        /**
+         * Xattribute of the sync root, holds the time of the last automatic dehydration in seconds since the epoch.
+         */
+        constexpr std::string_view AutoDehydrationLastRun = "user.openvfs.autodehydration";
     }
 
     enum class RegistrationAttributes : uint8_t { Owner, Version };
