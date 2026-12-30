@@ -3,8 +3,12 @@
 
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -30,6 +34,11 @@ public:
     };
 
     AutoDehydration(const Settings &settings, const std::filesystem::path &root, Dehydrator &dehydrator);
+    /// Ends the background thread. Does not interrupt a request to the client, see SharedMap::cancelAll().
+    ~AutoDehydration();
+
+    /// Check regularly in a background thread whether a run is due, if enabled in the settings.
+    void start();
 
     /**
      * Dehydrate the unused files if a run is due.
@@ -41,6 +50,7 @@ public:
     void runIfDue();
 
 private:
+    void checkRegularly();
     [[nodiscard]] bool isDiskSpaceLow() const;
     [[nodiscard]] bool isCadenceOver() const;
     void storeLastRun() const;
@@ -50,4 +60,9 @@ private:
     Settings _settings;
     std::filesystem::path _root;
     Dehydrator &_dehydrator;
+
+    std::thread _thread;
+    std::mutex _mutex;
+    std::condition_variable _wakeUp;
+    std::atomic<bool> _stopping = false;
 };

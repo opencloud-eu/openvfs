@@ -14,6 +14,7 @@
 
 #include "openvfsfuse.h"
 
+#include "dehydrator.h"
 #include "openfiles.h"
 #include "openvfs/openvfs.h"
 #include "openvfs/xattr.h"
@@ -231,7 +232,12 @@ static void *openVFSfuse_init(struct fuse_conn_info *, fuse_config *cfg)
     cfg->entry_timeout = 0;
     cfg->negative_timeout = 0;
 
-    return nullptr;
+    // libfuse changes the working directory while it starts, but the internal
+    // paths are relative to the sync root.
+    getInternalPath("");
+    auto *autoDehydration = static_cast<AutoDehydration *>(fuse_get_context()->private_data);
+    autoDehydration->start();
+    return autoDehydration;
 }
 
 
@@ -858,7 +864,11 @@ int initializeOpenVFSFuse(openVFSfuse_Args &openVFSArgs)
         free(buf);
     });
 #endif
-    const auto out = fuse_main(openVFSArgs.fuseArgv.size(), const_cast<char **>(fuseArgsArray.data()), &openVFSfuse_oper, nullptr);
+    const auto root = getInternalPath("");
+    Dehydrator dehydrator(root, contextInstance->mountPoint(), _openFiles, _jobs, _socketThread, _transfer_id);
+    AutoDehydration autoDehydration(openVFSArgs.autoDehydration, root, dehydrator);
+    const auto out = fuse_main(openVFSArgs.fuseArgv.size(), const_cast<char **>(fuseArgsArray.data()), &openVFSfuse_oper, &autoDehydration);
+    _jobs.cancelAll();
 
     std::cout << "openVFSfuse closing." << std::endl;
     return out;

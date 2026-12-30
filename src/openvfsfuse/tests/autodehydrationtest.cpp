@@ -4,6 +4,7 @@
 #include "autodehydration.h"
 #include "dehydrationfixture.h"
 
+#include <chrono>
 #include <ctime>
 #include <fcntl.h>
 #include <filesystem>
@@ -120,6 +121,17 @@ void dependsOnDiskSpaceWithoutCadence()
     check(Dehydrated(unused), "an unused file is dehydrated while disk space is low");
     check(Untouched(used), "a file in use is kept even while disk space is low");
 }
+
+void stopsInTheBackground()
+{
+    DehydrationFixture sync;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        AutoDehydration autoDehydration({.enabled = true}, sync.root, sync.dehydrator);
+        autoDehydration.start();
+    }
+    check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10), "the background thread ends without waiting for the next check");
+}
 }
 
 int main()
@@ -130,5 +142,6 @@ int main()
     followsTheCadence();
     handlesTheAnswersOfTheClient();
     dependsOnDiskSpaceWithoutCadence();
+    stopsInTheBackground();
     return testResult();
 }
