@@ -14,6 +14,7 @@
 
 #include "openvfsfuse.h"
 
+#include "openfiles.h"
 #include "openvfs/openvfs.h"
 #include "openvfs/xattr.h"
 #include "sharedmap.h"
@@ -182,6 +183,7 @@ std::string getcallername(fuse_context *context)
 }
 
 static SharedMap _jobs;
+static OpenFiles _openFiles;
 static SocketThread _socketThread("SocketThread", _jobs);
 
 // FUSE dispatches requests from several threads, so the transfer id needs to be atomic
@@ -543,6 +545,7 @@ static int openVFSfuse_create(const char *orig_path, mode_t mode, struct fuse_fi
         return -errno;
     }
     openvfsfuse_log(path, "create", 0, "create %o", static_cast<unsigned int>(mode));
+    _openFiles.add(res);
     fi->fh = res;
 
     return 0;
@@ -554,6 +557,10 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
     const auto path = getInternalPath(orig_path);
 
     const auto opener = getcallername(fuse_get_context());
+
+    // Count the file as open before its state is checked below, so that it
+    // cannot be dehydrated before the descriptor exists.
+    const OpenFiles::Hold hold(_openFiles, path);
 
     openvfsfuse_log(path, "open", res, "%d %s by %s", fi->flags, path.c_str(), opener.c_str());
 
@@ -628,6 +635,7 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
         return -errno;
     }
 
+    _openFiles.add(res);
     fi->fh = res;
     return 0;
 }
@@ -686,6 +694,7 @@ static int openVFSfuse_release(const char *orig_path, struct fuse_file_info *fi)
 
     openvfsfuse_log(path, "close", 0, "");
 
+    _openFiles.remove(static_cast<int>(fi->fh));
     close(fi->fh);
     return 0;
 }

@@ -1,6 +1,7 @@
 add_executable(openvfsfuse
         main.cpp
         openvfsfuse.cpp
+        openfiles.cpp
         socketthread.cpp
         sharedmap.cpp
 

@@ -16,3 +16,10 @@ target_include_directories(socketthreadtest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(socketthreadtest PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
 add_test(NAME socketthreadtest COMMAND socketthreadtest)
 
+add_executable(openfilestest
+        openfilestest.cpp
+        ../openfiles.cpp
+)
+target_include_directories(openfilestest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(openfilestest PRIVATE Threads::Threads)
+add_test(NAME openfilestest COMMAND openfilestest)
