@@ -26,6 +26,7 @@ const std::string ConfigIgnoreAppsStr = "ignoreApps";
 const std::string ConfigByNameStr = "byName";
 const std::string ConfigEndsWith = "endsWith";
 const std::string ConfigHydrationTimeoutSecondsStr = "hydrationTimeoutSeconds";
+const std::string ConfigAutoDehydrationStr = "autoDehydration";
 
 void usage(char *name)
 {
@@ -98,6 +99,7 @@ std::optional<openVFSfuse_Args> processArgs(int argc, char *argv[])
             } else if (timeoutSeconds < 0) {
                 std::cerr << ConfigHydrationTimeoutSecondsStr << " must be positive, keeping the default" << std::endl;
             }
+            out.autoDehydration = AutoDehydration::Settings::fromJson(data.value(ConfigAutoDehydrationStr, json::object()));
             break;
         }
         case 'o':

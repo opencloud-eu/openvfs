@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 class Dehydrator;
 
 /**
@@ -18,9 +20,13 @@ class AutoDehydration
 public:
     struct Settings
     {
+        bool enabled = false;
         int cadenceDays = 0; ///< days between two runs, 0 to run only while disk space is low
         int dehydrationThresholdDays = 30; ///< days a file has to stay unopened, 0 to never dehydrate
         int lowDiskSpacePercent = 10; ///< disk space is low while less than this is available
+
+        /// Read the settings from the config file. Missing and unsupported values keep their default.
+        static Settings fromJson(const nlohmann::json &config);
     };
 
     AutoDehydration(const Settings &settings, const std::filesystem::path &root, Dehydrator &dehydrator);

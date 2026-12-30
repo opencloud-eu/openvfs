@@ -10,14 +10,36 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <sys/stat.h>
 #include <system_error>
+
+#include <nlohmann/json.hpp>
 
 using OpenVFS::Constants::XAttributeNames::AutoDehydrationLastRun;
 
 namespace {
 constexpr std::time_t SecondsPerDay = 24 * 60 * 60;
+}
+
+AutoDehydration::Settings AutoDehydration::Settings::fromJson(const nlohmann::json &config)
+{
+    const auto read = [&config](const std::string &key, int &setting, const auto &isSupported) {
+        const auto value = config.value(key, setting);
+        if (isSupported(value)) {
+            setting = value;
+        } else {
+            std::cerr << key << " does not support " << value << ", keeping the default" << std::endl;
+        }
+    };
+
+    Settings out;
+    out.enabled = config.value("enabled", out.enabled);
+    read("cadenceDays", out.cadenceDays, [](int days) { return days == 0 || days == 1 || days == 7 || days == 30; });
+    read("dehydrationThresholdDays", out.dehydrationThresholdDays, [](int days) { return days >= 0 && days <= 365; });
+    read("lowDiskSpacePercent", out.lowDiskSpacePercent, [](int percent) { return percent > 0 && percent < 100; });
+    return out;
 }
 
 AutoDehydration::AutoDehydration(const Settings &settings, const std::filesystem::path &root, Dehydrator &dehydrator)

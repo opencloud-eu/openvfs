@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <string>
 #include <sys/stat.h>
+#include <tuple>
+#include <utility>
 
 using nlohmann::json;
 using OpenVFS::Constants::PinStates;
@@ -30,6 +32,24 @@ void setLastRunDaysAgo(const DehydrationFixture &sync, int days)
 {
     const auto time = std::to_string(std::time(nullptr) - days * 24 * 60 * 60);
     Xattr::setxattr(sync.root, OpenVFS::Constants::XAttributeNames::AutoDehydrationLastRun.data(), time.data(), time.size(), 0);
+}
+
+void readsTheSettings()
+{
+    const auto defaults = AutoDehydration::Settings::fromJson(json::object());
+    check(!defaults.enabled && defaults.cadenceDays == 0 && defaults.dehydrationThresholdDays == 30 && defaults.lowDiskSpacePercent == 10,
+        "missing settings have their default");
+
+    const auto custom =
+        AutoDehydration::Settings::fromJson({{"enabled", true}, {"cadenceDays", 7}, {"dehydrationThresholdDays", 365}, {"lowDiskSpacePercent", 99}});
+    check(custom.enabled && custom.cadenceDays == 7 && custom.dehydrationThresholdDays == 365 && custom.lowDiskSpacePercent == 99, "settings are read");
+
+    for (const auto &[cadence, threshold, percent] : {std::tuple{2, -1, 0}, std::tuple{-7, 366, 100}}) {
+        const auto invalid =
+            AutoDehydration::Settings::fromJson({{"cadenceDays", cadence}, {"dehydrationThresholdDays", threshold}, {"lowDiskSpacePercent", percent}});
+        check(
+            invalid.cadenceDays == 0 && invalid.dehydrationThresholdDays == 30 && invalid.lowDiskSpacePercent == 10, "unsupported settings keep their default");
+    }
 }
 
 void dehydratesUnusedFiles()
@@ -104,6 +124,7 @@ void dependsOnDiskSpaceWithoutCadence()
 
 int main()
 {
+    readsTheSettings();
     dehydratesUnusedFiles();
     neverDehydratesWithoutThreshold();
     followsTheCadence();
