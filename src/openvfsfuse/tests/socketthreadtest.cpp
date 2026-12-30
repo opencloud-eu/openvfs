@@ -9,69 +9,20 @@
 
 #include "socketthread.h"
 #include "sharedmap.h"
+#include "testhelpers.h"
 
 #include <chrono>
-#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
 using namespace std::chrono_literals;
 
 namespace {
-
-int failures = 0;
-
-void check(bool ok, const std::string &what)
-{
-    std::cerr << (ok ? "ok   : " : "FAIL : ") << what << std::endl;
-    if (!ok) {
-        ++failures;
-    }
-}
-
-/// A socket path has to fit into sockaddr_un::sun_path, so keep it short and
-/// out of the (potentially deeply nested) build directory.
-std::string makeSocketPath()
-{
-    char tmpl[] = "/tmp/openvfs-test-XXXXXX";
-    const char *dir = mkdtemp(tmpl);
-    if (!dir) {
-        std::cerr << "Failed to create a temporary directory" << std::endl;
-        std::exit(2);
-    }
-    return std::string(dir) + "/s";
-}
-
-int listenOn(const std::string &path)
-{
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
-    if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(fd, 1) != 0) {
-        std::cerr << "Failed to listen on " << path << ": " << std::strerror(errno) << std::endl;
-        std::exit(2);
-    }
-    return fd;
-}
-
-void writeAll(int fd, const std::string &data)
-{
-    size_t offset = 0;
-    while (offset < data.size()) {
-        const ssize_t n = write(fd, data.data() + offset, data.size() - offset);
-        if (n <= 0) {
-            return;
-        }
-        offset += static_cast<size_t>(n);
-    }
-}
 
 std::string hydrateResult(int id, const std::string &argumentsBody)
 {
@@ -82,7 +33,7 @@ std::string hydrateResult(int id, const std::string &argumentsBody)
 
 int main()
 {
-    const std::string socketPath = makeSocketPath();
+    const std::string socketPath = makeTempDir() / "s";
     const int server = listenOn(socketPath);
 
     SharedMap jobs;
@@ -189,6 +140,5 @@ int main()
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path(socketPath).parent_path(), ec);
 
-    std::cerr << (failures == 0 ? "All checks passed" : std::to_string(failures) + " check(s) failed") << std::endl;
-    return failures == 0 ? 0 : 1;
+    return testResult();
 }
