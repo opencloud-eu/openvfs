@@ -1,7 +1,6 @@
 {
     "ignoreApps": {
-        "byName": [
-        ],
+        "byName": [],
         "endsWith": [
             "baloo_file",
             "baloo_file_extractor",
@@ -33,5 +32,11 @@
             "freshclam"
         ]
     },
-    "hydrationTimeoutSeconds": 300
+    "hydrationTimeoutSeconds": 300,
+    "autoDehydration": {
+        "enabled": false,
+        "cadenceDays": 0,
+        "dehydrationThresholdDays": 30,
+        "lowDiskSpacePercent": 10
+    }
 }

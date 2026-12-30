@@ -61,8 +61,26 @@ The configuration file is in JSON format. It can be passed to the daemon via `-i
 | `ignoreApps.byName` | Absolute executable paths that must not trigger hydration. |
 | `ignoreApps.endsWith` | Suffixes of the caller's executable path, same purpose. |
 | `hydrationTimeoutSeconds` | Max wait in `open()` for the client. Default `300`. |
+| `autoDehydration` | Automatic dehydration of unused files, see below. |
 
 A matching caller gets `EPERM` from `open()` of a dehydrated file. The shipped `config.json` is a starting point, not exhaustive: any indexer, thumbnailer or virus scanner not listed will download the whole sync root.
+
+### Automatic Dehydration
+
+If enabled, the daemon regularly frees up disk space by dehydrating files that were not opened for a while. They stay visible and are downloaded again when they are opened.
+
+| Key in `autoDehydration` | Description |
+|---|---|
+| `enabled` | Default `false`. |
+| `cadenceDays` | Days between two runs: `1`, `7` or `30`. With the default `0`, files are only dehydrated while disk space is low. |
+| `dehydrationThresholdDays` | Days without an `open()` after which a file is unused, `0` to `365`. Default `30`. `0` never dehydrates. |
+| `lowDiskSpacePercent` | Disk space is low while less than this percentage of it is available, `1` to `99`. Default `10`. Only used if `cadenceDays` is `0`. |
+
+* The first check happens ten minutes after the mount.
+* With a cadence, a run dehydrates all unused files. Without one, it starts with the file that was not opened for the longest time and stops once disk space is no longer low.
+* Files that are pinned with `AlwaysLocal` or `Excluded`, directly or through a parent folder, are never dehydrated. The same goes for open files, hard links and files without write permission.
+* The client has to support `V2/DEHYDRATE_FILE`, see below. Otherwise nothing is dehydrated.
+* The time of the last run is stored in the xattr `user.openvfs.autodehydration` of the sync root.
 
 ## Placeholder Files
 
