@@ -57,6 +57,7 @@ public:
         , _appsNoHydrateFull(args.appsNoHydrateFull)
         , _appsNoHydrateEndsWith(args.appsNoHydrateEndsWith)
         , _hydrationTimeout(args.hydrationTimeout)
+        , _autoDehydrationEnabled(args.autoDehydration.enabled)
         , _debugEnabled(args.debugEnabled)
     {
         assert(!_instance);
@@ -108,6 +109,8 @@ public:
     /// How long open() waits for the desktop client to hydrate a file.
     auto hydrationTimeout() const { return _hydrationTimeout; }
 
+    bool autoDehydrationEnabled() const { return _autoDehydrationEnabled; }
+
 private:
     static VFSFuseContext *_instance;
     std::filesystem::path _mountPoint;
@@ -116,6 +119,7 @@ private:
     std::vector<std::string> _appsNoHydrateFull;
     std::vector<std::string> _appsNoHydrateEndsWith;
     std::chrono::milliseconds _hydrationTimeout;
+    bool _autoDehydrationEnabled;
     bool _debugEnabled;
 };
 
@@ -566,7 +570,8 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
 
     // The desktop client must not be blocked from accessing the file
     // to be able to overwrite it.
-    if (callerBelongsToProcess(fuse_get_context()->pid, _jobs.desktopClientPid())) {
+    const bool isDesktopClient = callerBelongsToProcess(fuse_get_context()->pid, _jobs.desktopClientPid());
+    if (isDesktopClient) {
         openvfsfuse_log(path, "open", res, "Desktop client tries to access, bypassing!");
     } else {
         const auto attribs = OpenVFS::PlaceHolderAttributes::fromAttributes(path);
@@ -634,6 +639,13 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
 
     if (res == -1) {
         return -errno;
+    }
+
+    if (VFSFuseContext::instance().autoDehydrationEnabled() && !isDesktopClient) {
+        // The access time tells when the file was last used, but depending on
+        // the mount options the file system does not keep it up to date.
+        const timespec times[2] = {{.tv_sec = 0, .tv_nsec = UTIME_NOW}, {.tv_sec = 0, .tv_nsec = UTIME_OMIT}};
+        futimens(res, times);
     }
 
     _openFiles.add(res);
