@@ -1,10 +1,7 @@
 {
     "ignoreApps": {
-        "byName": [
-        ],
+        "byName": [],
         "endsWith": [
-            "dolphin",
-            "kioworker",
             "baloo_file",
             "baloo_file_extractor",
             "baloo_filemetadata_temp_extractor",
@@ -35,5 +32,11 @@
             "freshclam"
         ]
     },
-    "hydrationTimeoutSeconds": 300
+    "hydrationTimeoutSeconds": 300,
+    "autoDehydration": {
+        "enabled": false,
+        "cadenceDays": 0,
+        "dehydrationThresholdDays": 30,
+        "lowDiskSpacePercent": 10
+    }
 }

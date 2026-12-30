@@ -271,7 +271,8 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
         return;
     }
 
-    if (msgType == "V2/HYDRATE_FILE_RESULT") {
+    const bool isDehydration = msgType == "V2/DEHYDRATE_FILE_RESULT";
+    if (msgType == "V2/HYDRATE_FILE_RESULT" || isDehydration) {
         int id = -1;
         std::string status;
 
@@ -293,17 +294,18 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
             auto res{HydJobState::Failed}; // Default set to fail
             if (status == "OK") {
                 res = HydJobState::Success; // good!
+            } else if (isDehydration && !status.empty()) {
+                res = HydJobState::Refused;
             } else {
                 cout << "ERROR from socket API for Id" << id << endl;
             }
 
-            const HydJob hj{._state = res};
-            bool ok = _sharedMap.set(id, hj);
+            bool ok = _sharedMap.setState(id, res);
             if (!ok) {
                 // the id could not be set. That means, the job was not inserted.
-                cout << "Job not found:" << id << endl;
+                std::cerr << "Job not found:" << id << endl;
             } else {
-                cout << "Setting Job ID " << id << " to result " << hj.stateStr() << endl;
+                cout << "Setting Job ID " << id << " to result " << (status.empty() ? "error" : status) << endl;
             }
         }
     } else if (msgType == "VERSION") {
@@ -474,7 +476,7 @@ void SocketThread::Process()
                 // Otherwise the caller waits out its full timeout for a
                 // request that never left the machine.
                 if (msgData->id > 0) {
-                    _sharedMap.set(msgData->id, HydJob{._state = HydJobState::Failed});
+                    _sharedMap.setState(msgData->id, HydJobState::Failed);
                 }
             }
             break;

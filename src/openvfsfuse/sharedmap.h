@@ -32,7 +32,7 @@
  * The states a hydration job can be in. A job starts out Running and is moved to
  * one of the other states by the socket thread.
  */
-enum class HydJobState { Success = 0, Running = 1, Failed = -1 };
+enum class HydJobState { Success = 0, Running = 1, Failed = -1, Refused = -2 };
 
 /**
  * The HydJob class represents a hydration job that is stored in the job queue
@@ -42,6 +42,8 @@ class HydJob
 {
 public:
     HydJobState _state;
+    int _refs = 0; ///< number of openers waiting on this job
+    std::string _path; ///< file the job hydrates, used to coalesce concurrent openers
 
     std::string stateStr() const
     {
@@ -52,6 +54,8 @@ public:
             return "failed";
         case HydJobState::Running:
             return "running";
+        case HydJobState::Refused:
+            return "refused";
         default:
             return "undef";
         }
@@ -64,6 +68,7 @@ public:
 enum class HydJobResult {
     Succeeded, ///< the client reported the file as hydrated
     Failed, ///< the client reported an error, or the request could not be sent
+    Refused, ///< the client does not permit to dehydrate the file
     TimedOut, ///< the client did not answer within the timeout
     Lost, ///< the job vanished from the map, which should not happen
 };
@@ -77,7 +82,23 @@ public:
 
     bool get(int key, HydJob &outValue);
     bool remove(int id);
-    bool set(int key, const HydJob &value);
+
+    /**
+     * Attach the caller to the running hydration job for @p path, or register
+     * @p newId as the job for it. Concurrent openers of one file thereby share a
+     * single request. Returns the id to wait on; @p created tells whether it is
+     * @p newId, ie. whether the caller has to send the request.
+     * Every successful call must be paired with release().
+     */
+    int joinOrCreate(const std::string &path, int newId, bool &created);
+
+    /// Follow a rename of @p from to @p to (a file or a directory) in the paths of the running jobs.
+    void renamePath(const std::string &from, const std::string &to);
+
+    /// Drop one reference; the job is erased once the last waiter is gone.
+    void release(int key);
+
+    bool setState(int key, const HydJobState &state);
 
     /**
      * Block until the job identified by @p key leaves the Running state, or
@@ -88,6 +109,10 @@ public:
      */
     HydJobResult waitForJob(int key, std::chrono::milliseconds timeout);
 
+    /// Let all current and future waits fail at once, so that nothing waits for
+    /// the client during shutdown.
+    void cancelAll();
+
     void printAll();
     void setDesktopClientPid(long pid);
     long desktopClientPid();
@@ -97,6 +122,7 @@ private:
     std::mutex _mutex;
     std::condition_variable _cv;
     long _pid;
+    bool _cancelled = false;
 };
 
 

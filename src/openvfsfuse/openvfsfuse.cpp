@@ -14,6 +14,8 @@
 
 #include "openvfsfuse.h"
 
+#include "dehydrator.h"
+#include "openfiles.h"
 #include "openvfs/openvfs.h"
 #include "openvfs/xattr.h"
 #include "sharedmap.h"
@@ -56,6 +58,7 @@ public:
         , _appsNoHydrateFull(args.appsNoHydrateFull)
         , _appsNoHydrateEndsWith(args.appsNoHydrateEndsWith)
         , _hydrationTimeout(args.hydrationTimeout)
+        , _autoDehydrationEnabled(args.autoDehydration.enabled)
         , _debugEnabled(args.debugEnabled)
     {
         assert(!_instance);
@@ -107,6 +110,8 @@ public:
     /// How long open() waits for the desktop client to hydrate a file.
     auto hydrationTimeout() const { return _hydrationTimeout; }
 
+    bool autoDehydrationEnabled() const { return _autoDehydrationEnabled; }
+
 private:
     static VFSFuseContext *_instance;
     std::filesystem::path _mountPoint;
@@ -115,6 +120,7 @@ private:
     std::vector<std::string> _appsNoHydrateFull;
     std::vector<std::string> _appsNoHydrateEndsWith;
     std::chrono::milliseconds _hydrationTimeout;
+    bool _autoDehydrationEnabled;
     bool _debugEnabled;
 };
 
@@ -182,6 +188,7 @@ std::string getcallername(fuse_context *context)
 }
 
 static SharedMap _jobs;
+static OpenFiles _openFiles;
 static SocketThread _socketThread("SocketThread", _jobs);
 
 // FUSE dispatches requests from several threads, so the transfer id needs to be atomic
@@ -225,7 +232,12 @@ static void *openVFSfuse_init(struct fuse_conn_info *, fuse_config *cfg)
     cfg->entry_timeout = 0;
     cfg->negative_timeout = 0;
 
-    return nullptr;
+    // libfuse changes the working directory while it starts, but the internal
+    // paths are relative to the sync root.
+    getInternalPath("");
+    auto *autoDehydration = static_cast<AutoDehydration *>(fuse_get_context()->private_data);
+    autoDehydration->start();
+    return autoDehydration;
 }
 
 
@@ -418,6 +430,7 @@ static int openVFSfuse_rename(const char *orig_from, const char *orig_to, unsign
     if (res == -1) {
         return -errno;
     }
+    _jobs.renamePath(from, to);
     return 0;
 }
 
@@ -542,6 +555,7 @@ static int openVFSfuse_create(const char *orig_path, mode_t mode, struct fuse_fi
         return -errno;
     }
     openvfsfuse_log(path, "create", 0, "create %o", static_cast<unsigned int>(mode));
+    _openFiles.add(res);
     fi->fh = res;
 
     return 0;
@@ -554,17 +568,22 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
 
     const auto opener = getcallername(fuse_get_context());
 
+    // Count the file as open before its state is checked below, so that it
+    // cannot be dehydrated before the descriptor exists.
+    const OpenFiles::Hold hold(_openFiles, path);
+
     openvfsfuse_log(path, "open", res, "%d %s by %s", fi->flags, path.c_str(), opener.c_str());
 
     // The desktop client must not be blocked from accessing the file
     // to be able to overwrite it.
-    if (callerBelongsToProcess(fuse_get_context()->pid, _jobs.desktopClientPid())) {
+    const bool isDesktopClient = callerBelongsToProcess(fuse_get_context()->pid, _jobs.desktopClientPid());
+    if (isDesktopClient) {
         openvfsfuse_log(path, "open", res, "Desktop client tries to access, bypassing!");
     } else {
         const auto attribs = OpenVFS::PlaceHolderAttributes::fromAttributes(path);
-        if (attribs && attribs->state == OpenVFS::Constants::States::DeHydrated) {
-            // the file is virtual. It will be hydrated if the calling instance
-            // is not on the ignore list
+        if (attribs && attribs->state != OpenVFS::Constants::States::Hydrated) {
+            // The file is virtual or being hydrated. Readers must not see it
+            // before hydration is complete, so they wait for it.
 
             // ignore list of apps that must not cause a hydration
             if (VFSFuseContext::instance().blockedToOpen(opener)) {
@@ -572,48 +591,51 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
                 return -EPERM;
             }
 
-            // Create message to send to worker thread 1
-            std::shared_ptr<MsgData> msgData(new MsgData());
-            msgData->msg = "V2/HYDRATE_FILE";
-            msgData->file = VFSFuseContext::instance().getExternalPath(attribs->absolutePath);
-            msgData->fileId = attribs->fileId;
-            msgData->requester = getcallername(fuse_get_context());
-            msgData->id = ++_transfer_id; // attention: _transfer_id is global and can change!
+            // Concurrent openers of the same file share one hydration job. A
+            // job is registered *before* the request is handed over: PostMsg()
+            // only queues, so the answer may arrive before this thread runs
+            // again, and a waiter must never miss a job it just posted.
+            bool created{false};
+            const int jobId = _jobs.joinOrCreate(path, ++_transfer_id, created);
 
-            openvfsfuse_log(path, "open", 0, "Requesting hydration %s: %d", path.c_str(), msgData->id);
+            if (created) {
+                std::shared_ptr<MsgData> msgData(new MsgData());
+                msgData->msg = "V2/HYDRATE_FILE";
+                msgData->file = VFSFuseContext::instance().getExternalPath(attribs->absolutePath);
+                msgData->fileId = attribs->fileId;
+                msgData->requester = opener;
+                msgData->id = jobId;
 
-            // Register the job *before* handing the request over. PostMsg() only
-            // queues, so the socket thread may well have sent the request and
-            // received the answer before this thread runs again. A waiter must
-            // never be able to observe the absence of a job it just posted.
-            _jobs.insert(msgData->id, HydJob{._state = HydJobState::Running});
+                openvfsfuse_log(path, "open", 0, "Requesting hydration %s: %d", path.c_str(), jobId);
 
-            // push hydration request to the thread that handles the communication to the client
-            if (!_socketThread.PostMsg(msgData)) {
-                _jobs.remove(msgData->id);
-                openvfsfuse_log(path, "open", 0, "Could not queue hydration request %d, shutting down", msgData->id);
-                return -EIO;
+                if (!_socketThread.PostMsg(msgData)) {
+                    _jobs.release(jobId);
+                    openvfsfuse_log(path, "open", 0, "Could not queue hydration request %d, shutting down", jobId);
+                    return -EIO;
+                }
+            } else {
+                openvfsfuse_log(path, "open", 0, "Joining running hydration job %d", jobId);
             }
 
-            // The socketThread now talks to the client, which downloads the file
-            // for us. Block here until the client answers or the timeout expires.
-            const auto result = _jobs.waitForJob(msgData->id, VFSFuseContext::instance().hydrationTimeout());
-
-            // remove the job regardless of the result
-            _jobs.remove(msgData->id);
+            // Block until the client answers or the timeout expires.
+            const auto result = _jobs.waitForJob(jobId, VFSFuseContext::instance().hydrationTimeout());
+            _jobs.release(jobId);
 
             switch (result) {
             case HydJobResult::Succeeded:
-                openvfsfuse_log(path, "open", 0, "Successfully finished job %d", msgData->id);
+                // The client's reply is authoritative. The placeholder is replaced by the
+                // client, so neither its inode nor its xattrs are reliable at this point.
+                openvfsfuse_log(path, "open", 0, "Successfully finished job %d", jobId);
                 break;
             case HydJobResult::Failed:
-                openvfsfuse_log(path, "open", 0, "Failed job %d", msgData->id);
+            case HydJobResult::Refused:
+                openvfsfuse_log(path, "open", 0, "Failed job %d", jobId);
                 return -EIO;
             case HydJobResult::TimedOut:
-                openvfsfuse_log(path, "open", 0, "TIMEOUT - no answer from client for job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "TIMEOUT - no answer from client for job %d", jobId);
                 return -ETIMEDOUT;
             case HydJobResult::Lost:
-                openvfsfuse_log(path, "open", 0, "Job queue does not have job %d", msgData->id);
+                openvfsfuse_log(path, "open", 0, "Job queue does not have job %d", jobId);
                 return -EIO;
             }
         }
@@ -625,6 +647,14 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
         return -errno;
     }
 
+    if (VFSFuseContext::instance().autoDehydrationEnabled() && !isDesktopClient) {
+        // The access time tells when the file was last used, but depending on
+        // the mount options the file system does not keep it up to date.
+        const timespec times[2] = {{.tv_sec = 0, .tv_nsec = UTIME_NOW}, {.tv_sec = 0, .tv_nsec = UTIME_OMIT}};
+        futimens(res, times);
+    }
+
+    _openFiles.add(res);
     fi->fh = res;
     return 0;
 }
@@ -683,6 +713,7 @@ static int openVFSfuse_release(const char *orig_path, struct fuse_file_info *fi)
 
     openvfsfuse_log(path, "close", 0, "");
 
+    _openFiles.remove(static_cast<int>(fi->fh));
     close(fi->fh);
     return 0;
 }
@@ -833,7 +864,11 @@ int initializeOpenVFSFuse(openVFSfuse_Args &openVFSArgs)
         free(buf);
     });
 #endif
-    const auto out = fuse_main(openVFSArgs.fuseArgv.size(), const_cast<char **>(fuseArgsArray.data()), &openVFSfuse_oper, nullptr);
+    const auto root = getInternalPath("");
+    Dehydrator dehydrator(root, contextInstance->mountPoint(), _openFiles, _jobs, _socketThread, _transfer_id);
+    AutoDehydration autoDehydration(openVFSArgs.autoDehydration, root, dehydrator);
+    const auto out = fuse_main(openVFSArgs.fuseArgv.size(), const_cast<char **>(fuseArgsArray.data()), &openVFSfuse_oper, &autoDehydration);
+    _jobs.cancelAll();
 
     std::cout << "openVFSfuse closing." << std::endl;
     return out;

@@ -12,6 +12,8 @@
 #define _X_SOURCE 500
 #endif
 
+#include "autodehydration.h"
+
 #include <chrono>
 #include <filesystem>
 #include <vector>
@@ -29,6 +31,7 @@ struct openVFSfuse_Args
     // hydrate a file. A large file over a slow link is legitimately slow, an
     // unresponsive client is not -- so this is configurable.
     std::chrono::milliseconds hydrationTimeout = std::chrono::seconds(300);
+    AutoDehydration::Settings autoDehydration;
     bool debugEnabled = false; // checked in the central logging function if logging is enabled
 };
 

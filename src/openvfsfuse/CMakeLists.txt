@@ -1,6 +1,9 @@
 add_executable(openvfsfuse
         main.cpp
         openvfsfuse.cpp
+        openfiles.cpp
+        dehydrator.cpp
+        autodehydration.cpp
         socketthread.cpp
         sharedmap.cpp
 

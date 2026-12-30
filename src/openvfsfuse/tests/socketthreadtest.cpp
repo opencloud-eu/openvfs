@@ -9,15 +9,15 @@
 
 #include "socketthread.h"
 #include "sharedmap.h"
+#include "testhelpers.h"
 
 #include <chrono>
-#include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 
@@ -25,64 +25,25 @@ using namespace std::chrono_literals;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const std::string &what)
+std::string resultMessage(const std::string &command, int id, const std::string &argumentsBody)
 {
-    std::cerr << (ok ? "ok   : " : "FAIL : ") << what << std::endl;
-    if (!ok) {
-        ++failures;
-    }
-}
-
-/// A socket path has to fit into sockaddr_un::sun_path, so keep it short and
-/// out of the (potentially deeply nested) build directory.
-std::string makeSocketPath()
-{
-    char tmpl[] = "/tmp/openvfs-test-XXXXXX";
-    const char *dir = mkdtemp(tmpl);
-    if (!dir) {
-        std::cerr << "Failed to create a temporary directory" << std::endl;
-        std::exit(2);
-    }
-    return std::string(dir) + "/s";
-}
-
-int listenOn(const std::string &path)
-{
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
-    if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(fd, 1) != 0) {
-        std::cerr << "Failed to listen on " << path << ": " << std::strerror(errno) << std::endl;
-        std::exit(2);
-    }
-    return fd;
-}
-
-void writeAll(int fd, const std::string &data)
-{
-    size_t offset = 0;
-    while (offset < data.size()) {
-        const ssize_t n = write(fd, data.data() + offset, data.size() - offset);
-        if (n <= 0) {
-            return;
-        }
-        offset += static_cast<size_t>(n);
-    }
+    return command + "_RESULT:{\"id\":\"" + std::to_string(id) + "\",\"arguments\":{" + argumentsBody + "}}\n";
 }
 
 std::string hydrateResult(int id, const std::string &argumentsBody)
 {
-    return "V2/HYDRATE_FILE_RESULT:{\"id\":\"" + std::to_string(id) + "\",\"arguments\":{" + argumentsBody + "}}\n";
+    return resultMessage("V2/HYDRATE_FILE", id, argumentsBody);
 }
 
+std::string dehydrateResult(int id, const std::string &argumentsBody)
+{
+    return resultMessage("V2/DEHYDRATE_FILE", id, argumentsBody);
+}
 }
 
 int main()
 {
-    const std::string socketPath = makeSocketPath();
+    const std::string socketPath = makeTempDir() / "s";
     const int server = listenOn(socketPath);
 
     SharedMap jobs;
@@ -99,9 +60,10 @@ int main()
     const auto post = [&](int id) {
         auto data = std::make_shared<MsgData>();
         data->msg = "V2/HYDRATE_FILE";
-        data->file = "/tmp/some/file";
+        data->file = "/tmp/some/file" + std::to_string(id);
         data->id = id;
-        jobs.insert(id, HydJob{._state = HydJobState::Running});
+        bool created = false;
+        jobs.joinOrCreate(data->file, id, created);
         socketThread.PostMsg(data);
     };
 
@@ -152,6 +114,50 @@ int main()
     check(lateResult == HydJobResult::Succeeded, "a late reply is picked up");
     check(latency < 10s, "a late reply is not delayed by a growing backoff");
 
+    // Concurrent openers of one file share a job.
+    bool created = false;
+    check(jobs.joinOrCreate("./a", 201, created) == 201 && created, "the first opener creates the job");
+    check(jobs.joinOrCreate("./a", 202, created) == 201 && !created, "a second opener of the same file joins the job");
+
+    // A rename moves the job with the file, and a directory rename moves the jobs below it.
+    jobs.renamePath("./a", "./b");
+    check(jobs.joinOrCreate("./b", 205, created) == 201 && !created, "a renamed file still joins its job");
+    check(jobs.joinOrCreate("./a", 206, created) == 206 && created, "the old path no longer joins the job");
+    jobs.renamePath("./b", "./dir/b");
+    jobs.renamePath("./dir", "./moved");
+    check(jobs.joinOrCreate("./moved/b", 207, created) == 201 && !created, "a job follows a renamed parent directory");
+
+    // The job is kept until the last waiter has released it, and a settled job is not joined.
+    HydJob job;
+    jobs.setState(201, HydJobState::Success);
+    check(jobs.joinOrCreate("./moved/b", 208, created) == 208 && created, "a settled job is not joined by new openers");
+    for (int i = 0; i < 3; ++i) { // the creator and three joiners above hold four references
+        jobs.release(201);
+    }
+    check(jobs.get(201, job), "the job survives while a waiter holds it");
+    jobs.release(201);
+    check(!jobs.get(201, job), "the job is erased after the last release");
+
+    // The answer to a dehydration request tells a refusal from an error.
+    const auto startJob = [&](int id) { jobs.insert(id, HydJob{._state = HydJobState::Running, ._refs = 1, ._path = {}}); };
+    const auto dehydrationAnswer = [&](int id, const std::string &argumentsBody) {
+        startJob(id);
+        writeAll(client, dehydrateResult(id, argumentsBody));
+        return jobs.waitForJob(id, 10s);
+    };
+    check(dehydrationAnswer(301, "\"status\":\"OK\"") == HydJobResult::Succeeded, "the client permits to dehydrate a file");
+    check(dehydrationAnswer(302, "\"status\":\"REFUSED\"") == HydJobResult::Refused, "the client refuses to dehydrate a file");
+    check(dehydrationAnswer(303, "\"error\":\"command not found\"") == HydJobResult::Failed, "the client does not support dehydration requests");
+
+    // Nobody waits for the client any more once everything is cancelled.
+    startJob(401);
+    startJob(402);
+    auto cancelled = std::async(std::launch::async, [&] { return jobs.waitForJob(401, 60s); });
+    check(cancelled.wait_for(200ms) == std::future_status::timeout, "a job waits for the client");
+    jobs.cancelAll();
+    check(cancelled.wait_for(10s) == std::future_status::ready && cancelled.get() == HydJobResult::Failed, "cancelling ends a running wait");
+    check(jobs.waitForJob(402, 60s) == HydJobResult::Failed, "a wait that starts after cancelling fails at once");
+
     // A caller must never be left waiting for a message that was never queued.
     socketThread.ExitThread();
     auto dropped = std::make_shared<MsgData>();
@@ -164,6 +170,5 @@ int main()
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path(socketPath).parent_path(), ec);
 
-    std::cerr << (failures == 0 ? "All checks passed" : std::to_string(failures) + " check(s) failed") << std::endl;
-    return failures == 0 ? 0 : 1;
+    return testResult();
 }
