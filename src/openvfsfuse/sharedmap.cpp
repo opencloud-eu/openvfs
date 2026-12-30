@@ -132,7 +132,14 @@ HydJobResult SharedMap::waitForJob(int key, std::chrono::milliseconds timeout)
     if (it == _data.end()) {
         return HydJobResult::Lost;
     }
-    return it->second._state == HydJobState::Success ? HydJobResult::Succeeded : HydJobResult::Failed;
+    switch (it->second._state) {
+    case HydJobState::Success:
+        return HydJobResult::Succeeded;
+    case HydJobState::Refused:
+        return HydJobResult::Refused;
+    default:
+        return HydJobResult::Failed;
+    }
 }
 
 bool SharedMap::remove(int id)

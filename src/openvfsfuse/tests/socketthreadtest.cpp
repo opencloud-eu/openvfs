@@ -24,11 +24,20 @@ using namespace std::chrono_literals;
 
 namespace {
 
-std::string hydrateResult(int id, const std::string &argumentsBody)
+std::string resultMessage(const std::string &command, int id, const std::string &argumentsBody)
 {
-    return "V2/HYDRATE_FILE_RESULT:{\"id\":\"" + std::to_string(id) + "\",\"arguments\":{" + argumentsBody + "}}\n";
+    return command + "_RESULT:{\"id\":\"" + std::to_string(id) + "\",\"arguments\":{" + argumentsBody + "}}\n";
 }
 
+std::string hydrateResult(int id, const std::string &argumentsBody)
+{
+    return resultMessage("V2/HYDRATE_FILE", id, argumentsBody);
+}
+
+std::string dehydrateResult(int id, const std::string &argumentsBody)
+{
+    return resultMessage("V2/DEHYDRATE_FILE", id, argumentsBody);
+}
 }
 
 int main()
@@ -127,6 +136,16 @@ int main()
     check(jobs.get(201, job), "the job survives while a waiter holds it");
     jobs.release(201);
     check(!jobs.get(201, job), "the job is erased after the last release");
+
+    // The answer to a dehydration request tells a refusal from an error.
+    const auto dehydrationAnswer = [&](int id, const std::string &argumentsBody) {
+        jobs.insert(id, HydJob{._state = HydJobState::Running, ._refs = 1, ._path = {}});
+        writeAll(client, dehydrateResult(id, argumentsBody));
+        return jobs.waitForJob(id, 10s);
+    };
+    check(dehydrationAnswer(301, "\"status\":\"OK\"") == HydJobResult::Succeeded, "the client permits to dehydrate a file");
+    check(dehydrationAnswer(302, "\"status\":\"REFUSED\"") == HydJobResult::Refused, "the client refuses to dehydrate a file");
+    check(dehydrationAnswer(303, "\"error\":\"command not found\"") == HydJobResult::Failed, "the client does not support dehydration requests");
 
     // A caller must never be left waiting for a message that was never queued.
     socketThread.ExitThread();

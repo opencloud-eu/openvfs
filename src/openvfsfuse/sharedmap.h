@@ -32,7 +32,7 @@
  * The states a hydration job can be in. A job starts out Running and is moved to
  * one of the other states by the socket thread.
  */
-enum class HydJobState { Success = 0, Running = 1, Failed = -1 };
+enum class HydJobState { Success = 0, Running = 1, Failed = -1, Refused = -2 };
 
 /**
  * The HydJob class represents a hydration job that is stored in the job queue
@@ -54,6 +54,8 @@ public:
             return "failed";
         case HydJobState::Running:
             return "running";
+        case HydJobState::Refused:
+            return "refused";
         default:
             return "undef";
         }
@@ -66,6 +68,7 @@ public:
 enum class HydJobResult {
     Succeeded, ///< the client reported the file as hydrated
     Failed, ///< the client reported an error, or the request could not be sent
+    Refused, ///< the client does not permit to dehydrate the file
     TimedOut, ///< the client did not answer within the timeout
     Lost, ///< the job vanished from the map, which should not happen
 };

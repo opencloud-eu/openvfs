@@ -617,6 +617,7 @@ static int openVFSfuse_open(const char *orig_path, struct fuse_file_info *fi)
                 openvfsfuse_log(path, "open", 0, "Successfully finished job %d", jobId);
                 break;
             case HydJobResult::Failed:
+            case HydJobResult::Refused:
                 openvfsfuse_log(path, "open", 0, "Failed job %d", jobId);
                 return -EIO;
             case HydJobResult::TimedOut:

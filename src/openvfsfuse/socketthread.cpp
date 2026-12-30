@@ -271,7 +271,8 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
         return;
     }
 
-    if (msgType == "V2/HYDRATE_FILE_RESULT") {
+    const bool isDehydration = msgType == "V2/DEHYDRATE_FILE_RESULT";
+    if (msgType == "V2/HYDRATE_FILE_RESULT" || isDehydration) {
         int id = -1;
         std::string status;
 
@@ -293,6 +294,8 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
             auto res{HydJobState::Failed}; // Default set to fail
             if (status == "OK") {
                 res = HydJobState::Success; // good!
+            } else if (isDehydration && !status.empty()) {
+                res = HydJobState::Refused;
             } else {
                 cout << "ERROR from socket API for Id" << id << endl;
             }
@@ -302,7 +305,7 @@ void SocketThread::handleReceivedMsg(const std::string &msg)
                 // the id could not be set. That means, the job was not inserted.
                 std::cerr << "Job not found:" << id << endl;
             } else {
-                cout << "Setting Job ID " << id << " to result " << (res == HydJobState::Failed ? "failed" : "success") << endl;
+                cout << "Setting Job ID " << id << " to result " << (status.empty() ? "error" : status) << endl;
             }
         }
     } else if (msgType == "VERSION") {
